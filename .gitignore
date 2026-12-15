@@ -13,5 +13,10 @@ build/
 .DS_Store
 Thumbs.db
 
+# .NET build artifacts
+bin/
+obj/
+.vs/
+
 # Temp data
 *.log

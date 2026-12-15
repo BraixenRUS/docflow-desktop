@@ -13,6 +13,14 @@
 | Воркер | `BackgroundService`, обрабатывает строго по одному |
 | Mock-обработка | `Task.Delay(10s)` |
 
+---
+
+## Что здесь имитация (важно для честного статуса функций)
+
+- **Обработка документа** — фиксированная задержка `Task.Delay(10s)`, реального анализа содержимого файла нет.
+- **Тип документа** (`DocumentType`) — определяется по имени файла в `TaskQueue.InferType` (ключевые слова: «договор», «акт», «счёт» и т.д.), а не по содержимому.
+- **Связи между документами** (`DocumentLink`, эндпоинт `GET /api/links`) — воркер `Worker.FindLinks` ищет общие числовые токены (длина ≥2 цифр) в именах файлов и создаёт связи вида «Совпадение номера». Это детерминированная имитация, не настоящий анализ связей.
+
 **Статусы:** `Queued` → `Running` → `Done` / `Error`
 
 ---
@@ -24,6 +32,9 @@ DocFlow.Api/
 ├── DocFlow.Api.csproj
 ├── Program.cs
 ├── Models/DocumentTask.cs
-├── Services/TaskQueue.cs      # очередь + хранилище
-├── Services/Worker.cs         # фоновый воркер
-└── Controllers/TasksController.cs
+├── Models/DocumentLink.cs
+├── Services/TaskQueue.cs      # очередь + хранилище + связи + InferType
+├── Services/Worker.cs         # фоновый воркер + FindLinks (имитация)
+└── Controllers/
+    ├── TasksController.cs     # POST /api/tasks, GET /api/tasks
+    └── GraphController.cs     # GET /api/links

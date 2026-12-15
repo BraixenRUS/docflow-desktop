@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { fetchTasks } from './api';
+import { useState, useEffect, useRef } from 'react';
+import { fetchTasks, fetchLinks, uploadFile } from './api';
 import {
   ReactFlow,
   Background,
@@ -22,34 +22,25 @@ const typeColors = {
   'Письмо': '#94a3b8',
   'Доп. соглашение': '#c084fc',
   'Акт сверки': '#818cf8',
+  'Прочее': '#94a3b8',
   'Другой': '#94a3b8',
 };
 
+// Статусы соответствуют бэкенду: Queued / Running / Done / Error.
+// progress — оценка: бэкенд не отдаёт реальный прогресс обработки.
 const stages = {
   queued: { label: 'В очереди', color: '#a1a1aa', progress: 0 },
   processing: { label: 'В обработке', color: '#60a5fa', progress: 50 },
-  recognizing: { label: 'Распознавание текста', color: '#60a5fa', progress: 35 },
-  analyzing: { label: 'Анализ документа', color: '#a78bfa', progress: 72 },
   completed: { label: 'Обработка завершена', color: '#34d399', progress: 100 },
   error: { label: 'Ошибка обработки', color: '#f87171', progress: 0 },
 };
 
-const initialDocuments = [
-  { id: '1', label: 'Договор № 123', type: 'Договор', date: '01.09.2026', description: 'Договор на поставку компьютерного оборудования.', status: 'completed' },
-  { id: '2', label: 'Спецификация № 1', type: 'Спецификация', date: '01.09.2026', description: 'Перечень оборудования и согласованные цены.', status: 'analyzing' },
-  { id: '3', label: 'Счёт № 45', type: 'Счёт', date: '03.09.2026', description: 'Счёт на оплату поставки по договору № 123.', status: 'recognizing' },
-  { id: '4', label: 'Платёжное поручение № 78', type: 'Платёжное поручение', date: '04.09.2026', description: 'Подтверждение перечисления денежных средств.', status: 'queued' },
-  { id: '5', label: 'Накладная № 56', type: 'Накладная', date: '07.09.2026', description: 'Документ о передаче оборудования покупателю.', status: 'error' },
-  { id: '6', label: 'Акт приёмки № 17', type: 'Акт', date: '07.09.2026', description: 'Подтверждение приёмки оборудования.', status: 'completed' },
-  { id: '7', label: 'Счёт-фактура № 91', type: 'Счёт-фактура', date: '07.09.2026', description: 'Документ по НДС для поставленной продукции.', status: 'queued' },
-  { id: '8', label: 'Письмо № 12', type: 'Письмо', date: '08.09.2026', description: 'Согласование даты поставки с контрагентом.', status: 'completed' },
-  { id: '9', label: 'Доп. соглашение № 2', type: 'Доп. соглашение', date: '05.09.2026', description: 'Уточнение условий поставки.', status: 'analyzing' },
-  { id: '10', label: 'Акт сверки № 4', type: 'Акт сверки', date: '10.09.2026', description: 'Сверка взаиморасчётов между сторонами.', status: 'completed' },
-];
+// Тестовые документы и связи удалены: граф строится из данных бэкенда
+// (GET /api/tasks и GET /api/links).
 
 function DocumentNode({ data, selected }) {
   const stage = stages[data.status] || stages.queued;
-  const isActive = ['processing', 'recognizing', 'analyzing'].includes(data.status);
+  const isActive = data.status === 'processing';
 
   return (
     <div
@@ -64,7 +55,7 @@ function DocumentNode({ data, selected }) {
       <div className="document-node-title">{data.label}</div>
       <div className="document-node-date">{data.date}</div>
       <div className="node-status" style={{ color: stage.color }}>
-        <span className={`status-dot ${data.status === 'recognizing' || data.status === 'analyzing' ? 'status-dot-active' : ''}`} />
+        <span className={`status-dot ${data.status === 'processing' ? 'status-dot-active' : ''}`} />
         {stage.label}
       </div>
       <Handle type="source" position={Position.Right} />
@@ -74,74 +65,104 @@ function DocumentNode({ data, selected }) {
 
 const nodeTypes = { document: DocumentNode };
 
-const positions = [
-  { id: '1', x: 0, y: 220 },
-  { id: '2', x: 300, y: 40 },
-  { id: '3', x: 300, y: 220 },
-  { id: '4', x: 620, y: 40 },
-  { id: '5', x: 620, y: 220 },
-  { id: '6', x: 940, y: 220 },
-  { id: '7', x: 940, y: 40 },
-  { id: '8', x: 300, y: 450 },
-  { id: '9', x: 620, y: 450 },
-  { id: '10', x: 1260, y: 220 },
-];
+// Своя раскладка графа (без библиотек): колонки слева направо по глубине
+// связей. Глубина = число шагов от документов, у которых нет входящих
+// связей (обход в ширину). Внутри колонки узлы идут сверху вниз.
+function computeLayout(documents, links) {
+  const knownIds = new Set(documents.map((doc) => doc.id));
+  const visibleLinks = links.filter(
+    (link) => knownIds.has(link.source) && knownIds.has(link.target)
+  );
 
+  const outgoing = {};
+  const incoming = {};
+  documents.forEach((doc) => {
+    outgoing[doc.id] = [];
+    incoming[doc.id] = 0;
+  });
+  visibleLinks.forEach((link) => {
+    outgoing[link.source].push(link.target);
+    incoming[link.target] += 1;
+  });
 
-const connections = [
-  ['1', '2'], ['1', '3'], ['1', '8'], ['1', '9'],
-  ['2', '3'], ['3', '4'], ['3', '5'], ['5', '6'],
-  ['5', '7'], ['4', '10'], ['6', '10'], ['7', '10'],
-  ['9', '5'], ['8', '5'],
-];
+  const depth = {};
+  const visited = new Set();
+  const queue = documents
+    .filter((doc) => incoming[doc.id] === 0)
+    .map((doc) => [doc.id, 0]);
 
-const initialEdges = connections.map(([source, target], i) => ({
-  id: `edge-${i + 1}`,
-  source,
-  target,
-  type: 'smoothstep',
-  style: { stroke: '#8989a0', strokeWidth: 1.5 },
-}));
+  while (queue.length > 0) {
+    const [id, currentDepth] = queue.shift();
+    if (visited.has(id)) continue;
+    visited.add(id);
+    depth[id] = Math.max(depth[id] ?? 0, currentDepth);
+    outgoing[id].forEach((nextId) => queue.push([nextId, currentDepth + 1]));
+  }
+
+  // Документы в циклах связей или без связей — в первую колонку.
+  documents.forEach((doc) => {
+    if (depth[doc.id] === undefined) depth[doc.id] = 0;
+  });
+
+  const byDepth = {};
+  documents.forEach((doc) => {
+    (byDepth[depth[doc.id]] ??= []).push(doc.id);
+  });
+
+  const X_GAP = 360;
+  const Y_GAP = 180;
+  const positions = {};
+  Object.keys(byDepth).forEach((key) => {
+    byDepth[key].forEach((id, index) => {
+      positions[id] = { x: Number(key) * X_GAP, y: index * Y_GAP };
+    });
+  });
+
+  return positions;
+}
 
 function getProgress(status) {
   return stages[status].progress;
 }
 
 export default function App() {
-  const [documents, setDocuments] = useState(initialDocuments);
+  const [documents, setDocuments] = useState([]);
+  const [links, setLinks] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [apiError, setApiError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedType, setSelectedType] = useState('all');
   const [selectedStatus, setSelectedStatus] = useState('all');
   const [selectedDate, setSelectedDate] = useState('all');
+  const [uploadError, setUploadError] = useState('');
+  const [uploadMessage, setUploadMessage] = useState('');
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     let active = true;
 
-    const loadTasks = async () => {
+    const loadData = async () => {
       try {
         const tasks = await fetchTasks();
+        const graphLinks = await fetchLinks();
 
         if (active) {
-          setDocuments((current) => {
-            const demoDocuments = current.filter((doc) => doc.source !== 'api');
-            return [...demoDocuments, ...tasks];
-          });
-
+          setDocuments(tasks);
+          setLinks(graphLinks);
           setApiError('');
         }
       } catch (error) {
         if (active) {
-          setApiError('Не удалось получить данные с сервера.');
+          setApiError('Не удалось получить данные с сервера. Попробуйте позже.');
           console.error(error);
         }
       }
     };
 
-    loadTasks();
+    loadData();
 
-    const interval = setInterval(loadTasks, 3000);
+    // Опрос обновляет статусы и связи после обработки новых файлов.
+    const interval = setInterval(loadData, 3000);
 
     return () => {
       active = false;
@@ -149,9 +170,25 @@ export default function App() {
     };
   }, []);
 
+  const handleUpload = async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    try {
+      await uploadFile(file);
+      setUploadMessage(`Файл «${file.name}» отправлен на обработку.`);
+      setUploadError('');
+    } catch (error) {
+      setUploadError('Не удалось загрузить файл. Проверьте, что сервер запущен.');
+      console.error(error);
+    } finally {
+      event.target.value = '';
+    }
+  };
+
   const selectedDocument = documents.find((doc) => doc.id === selectedId);
   const processingCount = documents.filter(
-    (doc) => ['queued', 'processing', 'recognizing', 'analyzing'].includes(doc.status)
+    (doc) => ['queued', 'processing'].includes(doc.status)
   ).length;
   const availableTypes = [...new Set(documents.map((doc) => doc.type))];
   const availableDates = [...new Set(documents.map((doc) => doc.date))];
@@ -170,21 +207,30 @@ export default function App() {
     return matchesSearch && matchesType && matchesStatus && matchesDate;
   });
 
-  const updateStatus = (id, status) => {
-    setDocuments((current) =>
-      current.map((doc) => doc.id === id ? { ...doc, status } : doc)
-    );
-  };
+  // Соседи выбранного документа по связям из API.
+  const relatedDocuments = selectedDocument
+    ? Array.from(
+        links
+          .filter((link) => link.source === selectedDocument.id || link.target === selectedDocument.id)
+          .map((link) => ({
+            docId: link.source === selectedDocument.id ? link.target : link.source,
+            kind: link.label,
+          }))
+          .reduce((map, item) => {
+            // Связь может храниться в обе стороны — оставляем одну запись на документ.
+            if (!map.has(item.docId)) map.set(item.docId, item);
+            return map;
+          }, new Map())
+          .values()
+      )
+        .map(({ docId, kind }) => ({ doc: documents.find((doc) => doc.id === docId), kind }))
+        .filter((item) => item.doc)
+    : [];
 
-  const startProcessing = (id) => {
-    updateStatus(id, 'recognizing');
-  };
+  const layoutPositions = computeLayout(documents, links);
 
-  const nodes = filteredDocuments.map((doc, index) => {
-    const presetPosition = positions.find((pos) => pos.id === doc.id);
-    const position = presetPosition
-      ? { x: presetPosition.x, y: presetPosition.y }
-      : { x: (index % 4) * 300, y: 650 + Math.floor(index / 4) * 200 };
+  const nodes = filteredDocuments.map((doc) => {
+    const position = layoutPositions[doc.id] ?? { x: 0, y: 0 };
 
     return {
       id: doc.id,
@@ -202,9 +248,27 @@ export default function App() {
   });
 
   const visibleNodeIds = new Set(filteredDocuments.map((doc) => doc.id));
-  const visibleEdges = initialEdges.filter(
-    (edge) => visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target)
-  );
+  // Связь может храниться в обе стороны (A→B и B→A) — рисуем одно ребро.
+  const seenPairs = new Set();
+  const visibleEdges = links
+    .filter((link) => visibleNodeIds.has(link.source) && visibleNodeIds.has(link.target))
+    .filter((link) => {
+      const pair = link.source < link.target
+        ? `${link.source}|${link.target}`
+        : `${link.target}|${link.source}`;
+      if (seenPairs.has(pair)) return false;
+      seenPairs.add(pair);
+      return true;
+    })
+    .map((link) => ({
+      id: link.id,
+      source: link.source,
+      target: link.target,
+      type: 'smoothstep',
+      label: link.label,
+      style: { stroke: '#8989a0', strokeWidth: 1.5 },
+      labelStyle: { fill: '#a3a3b4', fontSize: 11 },
+    }));
 
   return (
     <div className="app">
@@ -219,6 +283,28 @@ export default function App() {
       <div className="workspace">
         <aside className="sidebar">
           <h2>Граф документов</h2>
+
+          <div className="upload-section">
+            <input
+              ref={fileInputRef}
+              type="file"
+              hidden
+              onChange={handleUpload}
+            />
+            <button
+              type="button"
+              className="upload-button"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Загрузить документ
+            </button>
+            {uploadMessage && (
+              <div className="notice notice-success">{uploadMessage}</div>
+            )}
+            {uploadError && (
+              <div className="notice notice-error">{uploadError}</div>
+            )}
+          </div>
 
           <input
             type="search"
@@ -291,9 +377,7 @@ export default function App() {
           </div>
 
           {apiError && (
-            <div className="api-warning">
-              {apiError} Показаны локальные данные.
-            </div>
+            <div className="api-warning">{apiError}</div>
           )}
 
           <div className="document-list-section">
@@ -305,7 +389,7 @@ export default function App() {
               <div className="document-list">
                 {filteredDocuments.map((doc) => {
                   const stage = stages[doc.status] || stages.queued;
-                  const isActive = ['processing', 'recognizing', 'analyzing'].includes(doc.status);
+                  const isActive = doc.status === 'processing';
 
                   return (
                     <button
@@ -333,11 +417,16 @@ export default function App() {
               </div>
             ) : (
             <div className="empty-state">
-              <p>Выбери документ в списке или на графе, чтобы посмотреть статус обработки.</p>
-              <p>Цветная метка у каждого документа показывает его текущее состояние.</p>
+              <p>Документов пока нет. Загрузите файл кнопкой выше — он появится в списке и на графе.</p>
             </div>
             )}
           </div>
+
+          {documents.length > 0 && visibleEdges.length === 0 && (
+            <div className="notice notice-neutral">
+              Связи между документами пока не найдены.
+            </div>
+          )}
 
           <div className="graph-summary">
             <span className="graph-summary-title">В текущем графе</span>
@@ -368,6 +457,12 @@ export default function App() {
             <Controls />
             <MiniMap />
           </ReactFlow>
+          {documents.length === 0 && (
+            <div className="graph-empty-overlay">
+              <p>Документов пока нет.</p>
+              <p>Загрузите документ в левой панели — он появится здесь после обработки.</p>
+            </div>
+          )}
         </div>
 
         <aside className="details">
@@ -398,7 +493,7 @@ export default function App() {
                 </strong>
               </div>
 
-              {['processing', 'recognizing', 'analyzing'].includes(selectedDocument.status) && (
+              {selectedDocument.status === 'processing' && (
                 <div className="progress-section">
                   <div className="progress-heading">
                     <span>Ход обработки</span>
@@ -446,22 +541,30 @@ export default function App() {
                 <p>{selectedDocument.description}</p>
               </div>
 
-              {selectedDocument.status === 'error' ? (
-                <button onClick={() => startProcessing(selectedDocument.id)}>
-                  Повторить обработку
-                </button>
-              ) : selectedDocument.status === 'queued' ? (
-                <button onClick={() => startProcessing(selectedDocument.id)}>
-                  Начать обработку
-                </button>
-              ) : (
-                <button
-                  onClick={() => updateStatus(selectedDocument.id, 'error')}
-                  disabled={selectedDocument.status === 'completed'}
-                >
-                  Имитировать ошибку
-                </button>
-              )}
+              {/* Кнопки «Начать/Повторить обработку» и «Имитировать ошибку»
+                  удалены: статусы теперь приходят только с бэкенда. */}
+
+              <div className="related-documents">
+                <span>Связанные документы</span>
+                {relatedDocuments.length > 0 ? (
+                  relatedDocuments.map(({ doc, kind }) => (
+                    <button
+                      key={doc.id}
+                      type="button"
+                      className="related-document-button"
+                      onClick={() => setSelectedId(doc.id)}
+                    >
+                      <span className="document-list-type">{doc.type}</span>
+                      <span>{doc.label}</span>
+                      <span className="related-kind">{kind}</span>
+                    </button>
+                  ))
+                ) : (
+                  <p className="helper-text">
+                    Связи с другими документами пока не найдены.
+                  </p>
+                )}
+              </div>
 
               <button className="secondary-button" onClick={() => setSelectedId(null)}>
                 Сбросить выбор
