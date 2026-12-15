@@ -196,6 +196,12 @@ button {
   overflow: hidden;
   border: 1px solid #393944;
   border-radius: 9px;
+  background: #202029; /* тёмный фон вместо белого по умолчанию */
+}
+
+.react-flow__minimap-mask {
+  fill: #a78bfa1f;
+  stroke: #a78bfa59;
 }
 
 @media (max-width: 760px) {
