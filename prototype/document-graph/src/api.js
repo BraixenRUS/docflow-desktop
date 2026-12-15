@@ -25,8 +25,30 @@ export async function fetchTasks() {
     // (имитация классификации — см. TaskQueue.InferType).
     type: task.documentType || 'Другой',
     date: new Date(task.createdAt).toLocaleDateString('ru-RU'),
-    description: task.errorMessage || 'Документ загружен для фоновой обработки.',
+    // Время с точностью до минуты — для атрибутов в карточке.
+    createdAt: new Date(task.createdAt).toLocaleString('ru-RU', {
+      day: '2-digit', month: '2-digit', year: 'numeric',
+      hour: '2-digit', minute: '2-digit',
+    }),
+    finishedAt: task.finishedAt
+      ? new Date(task.finishedAt).toLocaleString('ru-RU', {
+          day: '2-digit', month: '2-digit', year: 'numeric',
+          hour: '2-digit', minute: '2-digit',
+        })
+      : null,
+    // Причина ошибки приходит отдельным полем — показываем её как есть,
+    // а не подменяем общим описанием.
+    errorMessage: task.errorMessage || null,
+    // Причину ошибки показываем в уведомлении, а в описании — общий текст,
+    // чтобы не дублировать её дважды.
+    description: task.errorMessage
+      ? 'Произошла ошибка при обработке документа.'
+      : 'Документ загружен для фоновой обработки.',
     status: statusMap[task.status] || 'queued',
+    // Извлечённый текст и атрибуты: бэкенд пока их не отдаёт, но как только
+    // появятся поля extractedText/text и attributes — карточка их покажет.
+    text: task.extractedText ?? task.text ?? null,
+    attributes: task.attributes ?? null,
     source: 'api',
   }));
 }
@@ -77,5 +99,14 @@ export async function uploadFile(file) {
       // ответ без тела — оставляем сообщение по коду статуса
     }
     throw new Error(message);
+  }
+
+  // 202-ответ содержит { id, status } принятой задачи. id нужен вызывающей
+  // стороне, чтобы связать локальную копию файла с документом на графе.
+  try {
+    const data = await response.json();
+    return data.id ?? null;
+  } catch {
+    return null;
   }
 }

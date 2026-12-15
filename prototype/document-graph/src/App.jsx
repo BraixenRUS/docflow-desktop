@@ -131,6 +131,15 @@ function getProgress(status) {
   return stages[status].progress;
 }
 
+// Форматы, оригинал которых можно показать прямо в браузере:
+// pdf — через встроенный просмотрщик, изображения — через <img>.
+const VIEWABLE_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg'];
+
+function extensionOf(fileName) {
+  const dotIndex = fileName.lastIndexOf('.');
+  return dotIndex === -1 ? '' : fileName.slice(dotIndex).toLowerCase();
+}
+
 export default function App() {
   const [documents, setDocuments] = useState([]);
   const [links, setLinks] = useState([]);
@@ -146,6 +155,11 @@ export default function App() {
   // Показываем названия, пока документы не появились в общем списке.
   const [uploadQueue, setUploadQueue] = useState([]);
   const fileInputRef = useRef(null);
+  // Оригиналы файлов, загруженных в этой сессии: бэкенд-макет файлы не
+  // хранит и не отдаёт, поэтому держим копию в браузере и связываем её
+  // с задачей по id, который вернул POST /api/tasks. Ключ — document.id
+  // («api-<taskId>»), значение — object URL для встроенного просмотра.
+  const originalsRef = useRef(new Map());
 
   useEffect(() => {
     let active = true;
@@ -207,7 +221,16 @@ export default function App() {
         }
 
         try {
-          await uploadFile(file);
+          const taskId = await uploadFile(file);
+          // Копию держим только для тех форматов, которые можно показать
+          // в браузере (pdf и изображения) — критерий «оригинал внутри приложения».
+          if (taskId && VIEWABLE_EXTENSIONS.includes(extension)) {
+            const url = URL.createObjectURL(file);
+            // Двойной ключ: по id задачи и по имени — на случай, если
+            // контракт ответа изменится и id не придёт.
+            originalsRef.current.set(`api-${taskId}`, { url, name: file.name });
+            originalsRef.current.set(file.name, { url, name: file.name });
+          }
           return { name: file.name, status: 'sent', message: '' };
         } catch (error) {
           // Сообщение приходит с бэкенда (неподдерживаемый формат, пустой файл и т.п.)
@@ -248,7 +271,9 @@ export default function App() {
     const matchesSearch =
       !query ||
       doc.label.toLowerCase().includes(query) ||
-      doc.description.toLowerCase().includes(query);
+      doc.description.toLowerCase().includes(query) ||
+      // Поиск по типу тоже работает: «договор» находит все договоры.
+      doc.type.toLowerCase().includes(query);
 
     const matchesType = selectedType === 'all' || doc.type === selectedType;
     const matchesStatus = selectedStatus === 'all' || doc.status === selectedStatus;
@@ -256,6 +281,15 @@ export default function App() {
 
     return matchesSearch && matchesType && matchesStatus && matchesDate;
   });
+
+  // Оригинал документа: файл, загруженный в этой сессии. Бэкенд-макет
+  // не хранит файлы, поэтому у документов «старых» оригинала нет —
+  // карточка показывает честную заглушку.
+  const originalFile = selectedDocument
+    ? originalsRef.current.get(selectedDocument.id) ??
+      originalsRef.current.get(selectedDocument.label) ??
+      null
+    : null;
 
   // Соседи выбранного документа по связям из API.
   const relatedDocuments = selectedDocument
@@ -554,8 +588,17 @@ export default function App() {
               </div>
 
               <div className="document-field">
-                <span>Дата</span>
-                <strong>{selectedDocument.date}</strong>
+                <span>Загружен</span>
+                <strong>{selectedDocument.createdAt}</strong>
+              </div>
+
+              <div className="document-field">
+                <span>Обработка завершена</span>
+                <strong>
+                  {selectedDocument.finishedAt ??
+                    // Задача ещё в очереди или в работе — времени завершения нет.
+                    '— (не завершена)'}
+                </strong>
               </div>
 
               <div className="document-field">
@@ -601,7 +644,10 @@ export default function App() {
 
               {selectedDocument.status === 'error' && (
                 <div className="notice notice-error">
-                  Не удалось обработать документ. Проверьте файл и попробуйте ещё раз.
+                  Не удалось обработать документ.{' '}
+                  {selectedDocument.errorMessage
+                    ? selectedDocument.errorMessage
+                    : 'Причина не указана — проверьте файл и попробуйте ещё раз.'}
                 </div>
               )}
 
@@ -614,6 +660,77 @@ export default function App() {
               <div className="document-description">
                 <span>Описание</span>
                 <p>{selectedDocument.description}</p>
+              </div>
+
+              {/* Атрибуты: бэкенд пока не отдаёт своих — показываем те,
+                  что есть из данных задачи. */}
+              <div className="document-attributes">
+                <span>Атрибуты</span>
+                {selectedDocument.attributes ? (
+                  <dl className="attributes-list">
+                    {Object.entries(selectedDocument.attributes).map(([key, value]) => (
+                      <div key={key}>
+                        <dt>{key}</dt>
+                        <dd>{String(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : (
+                  <dl className="attributes-list">
+                    <div>
+                      <dt>Тип документа</dt>
+                      <dd>{selectedDocument.type}</dd>
+                    </div>
+                    <div>
+                      <dt>Файл</dt>
+                      <dd>{selectedDocument.label}</dd>
+                    </div>
+                    <div>
+                      <dt>ID задачи</dt>
+                      <dd className="attributes-id">{selectedDocument.id}</dd>
+                    </div>
+                  </dl>
+                )}
+              </div>
+
+              {/* Извлечённый текст: эндпоинта на бэкенде нет — блок появится
+                  сам, как только задача начнёт возвращать extractedText. */}
+              <div className="document-extracted-text">
+                <span>Извлечённый текст</span>
+                {selectedDocument.text ? (
+                  <pre className="extracted-text-body">{selectedDocument.text}</pre>
+                ) : (
+                  <p className="helper-text">
+                    Текст документа ещё не извлечён или не передаётся сервером.
+                  </p>
+                )}
+              </div>
+
+              {/* Оригинальный файл: бэкенд его не хранит, поэтому показываем
+                  копию, загруженную в этой сессии. */}
+              <div className="document-original">
+                <span>Оригинал файла</span>
+                {originalFile ? (
+                  extensionOf(originalFile.name) === '.pdf' ? (
+                    <iframe
+                      className="original-viewer"
+                      src={originalFile.url}
+                      title={`Просмотр: ${originalFile.name}`}
+                    />
+                  ) : (
+                    <img
+                      className="original-viewer original-image"
+                      src={originalFile.url}
+                      alt={`Оригинал: ${originalFile.name}`}
+                    />
+                  )
+                ) : (
+                  <p className="helper-text">
+                    {extensionOf(selectedDocument.label) === '.docx'
+                      ? 'DOCX не просматривается в браузере — покажем после добавления серверного просмотрщика.'
+                      : 'Оригинал недоступен: сервер не хранит файлы. Загрузите документ в этой сессии, чтобы увидеть его здесь.'}
+                  </p>
+                )}
               </div>
 
               {/* Кнопки «Начать/Повторить обработку» и «Имитировать ошибку»
