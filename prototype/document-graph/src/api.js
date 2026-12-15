@@ -50,17 +50,32 @@ export async function fetchLinks() {
   }));
 }
 
-// Загрузка файла на сервер: POST /api/tasks (multipart, поле "file").
+// Загрузка одного файла на сервер: POST /api/tasks (multipart, поле "file").
+// Контракт с бэкендом: 202 — файл принят в очередь; 400 — ошибка с причиной
+// в JSON-поле message (её и показываем пользователю).
 export async function uploadFile(file) {
   const formData = new FormData();
   formData.append('file', file);
 
-  const response = await fetch(TASKS_URL, {
-    method: 'POST',
-    body: formData,
-  });
+  let response;
+  try {
+    response = await fetch(TASKS_URL, {
+      method: 'POST',
+      body: formData,
+    });
+  } catch {
+    // Сеть/сервер недоступны — fetch бросает исключение.
+    throw new Error('Сервер недоступен. Проверьте, что бэкенд запущен.');
+  }
 
   if (!response.ok) {
-    throw new Error(`Ошибка загрузки: ${response.status}`);
+    let message = `Ошибка загрузки: ${response.status}`;
+    try {
+      const data = await response.json();
+      if (data.message) message = data.message;
+    } catch {
+      // ответ без тела — оставляем сообщение по коду статуса
+    }
+    throw new Error(message);
   }
 }

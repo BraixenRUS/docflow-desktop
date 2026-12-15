@@ -11,28 +11,34 @@ import {
 import '@xyflow/react/dist/style.css';
 import './App.css';
 
+// Форматы, которые принимает система (критерии задачи: pdf, docx, jpeg, png).
+// Список дублируется в accept у input и в проверке перед отправкой.
+const ALLOWED_UPLOAD_EXTENSIONS = ['.pdf', '.docx', '.jpeg', '.jpg', '.png'];
+const ACCEPTED_UPLOAD_TYPES = '.pdf,.docx,.jpeg,.jpg,.png';
+
+// Оттенки по макету DocMind: подобраны под белый фон графа.
 const typeColors = {
-  'Договор': '#a78bfa',
-  'Спецификация': '#60a5fa',
-  'Счёт': '#fbbf24',
-  'Платёжное поручение': '#34d399',
-  'Накладная': '#fb923c',
-  'Акт': '#2dd4bf',
-  'Счёт-фактура': '#f472b6',
-  'Письмо': '#94a3b8',
-  'Доп. соглашение': '#c084fc',
-  'Акт сверки': '#818cf8',
-  'Прочее': '#94a3b8',
-  'Другой': '#94a3b8',
+  'Договор': '#7c3aed',
+  'Спецификация': '#2563eb',
+  'Счёт': '#d97706',
+  'Платёжное поручение': '#059669',
+  'Накладная': '#ea580c',
+  'Акт': '#0d9488',
+  'Счёт-фактура': '#db2777',
+  'Письмо': '#64748b',
+  'Доп. соглашение': '#9333ea',
+  'Акт сверки': '#4f46e5',
+  'Прочее': '#64748b',
+  'Другой': '#64748b',
 };
 
 // Статусы соответствуют бэкенду: Queued / Running / Done / Error.
 // progress — оценка: бэкенд не отдаёт реальный прогресс обработки.
 const stages = {
-  queued: { label: 'В очереди', color: '#a1a1aa', progress: 0 },
-  processing: { label: 'В обработке', color: '#60a5fa', progress: 50 },
-  completed: { label: 'Обработка завершена', color: '#34d399', progress: 100 },
-  error: { label: 'Ошибка обработки', color: '#f87171', progress: 0 },
+  queued: { label: 'В очереди', color: '#6b7280', progress: 0 },
+  processing: { label: 'В обработке', color: '#2563eb', progress: 50 },
+  completed: { label: 'Обработка завершена', color: '#059669', progress: 100 },
+  error: { label: 'Ошибка обработки', color: '#dc2626', progress: 0 },
 };
 
 // Тестовые документы и связи удалены: граф строится из данных бэкенда
@@ -136,6 +142,9 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState('all');
   const [uploadError, setUploadError] = useState('');
   const [uploadMessage, setUploadMessage] = useState('');
+  // Очередь последней пачки загруженных файлов: имя + исход отправки.
+  // Показываем названия, пока документы не появились в общем списке.
+  const [uploadQueue, setUploadQueue] = useState([]);
   const fileInputRef = useRef(null);
 
   useEffect(() => {
@@ -170,19 +179,60 @@ export default function App() {
     };
   }, []);
 
+  // Загрузка одного или нескольких файлов. Каждый файл отправляется
+  // отдельно и не блокирует работу с приложением: статусы документов
+  // обновляются фоновым опросом каждые 3 секунды.
   const handleUpload = async (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
+    const files = Array.from(event.target.files);
+    event.target.value = '';
+    if (files.length === 0) return;
 
-    try {
-      await uploadFile(file);
-      setUploadMessage(`Файл «${file.name}» отправлен на обработку.`);
-      setUploadError('');
-    } catch (error) {
-      setUploadError('Не удалось загрузить файл. Проверьте, что сервер запущен.');
-      console.error(error);
-    } finally {
-      event.target.value = '';
+    setUploadMessage('');
+    setUploadError('');
+    setUploadQueue(
+      files.map((file) => ({ name: file.name, status: 'uploading', message: '' }))
+    );
+
+    const results = await Promise.all(
+      files.map(async (file) => {
+        // Проверка формата на клиенте — чтобы не гонять на сервер заведомо неподходящие файлы.
+        const dotIndex = file.name.lastIndexOf('.');
+        const extension = dotIndex === -1 ? '' : file.name.slice(dotIndex).toLowerCase();
+        if (!ALLOWED_UPLOAD_EXTENSIONS.includes(extension)) {
+          return {
+            name: file.name,
+            status: 'rejected',
+            message: 'Формат не поддерживается. Допустимы: PDF, DOCX, JPEG, PNG.',
+          };
+        }
+
+        try {
+          await uploadFile(file);
+          return { name: file.name, status: 'sent', message: '' };
+        } catch (error) {
+          // Сообщение приходит с бэкенда (неподдерживаемый формат, пустой файл и т.п.)
+          // или означает, что сервер недоступен.
+          return { name: file.name, status: 'failed', message: error.message };
+        }
+      })
+    );
+
+    setUploadQueue(results);
+
+    const sentCount = results.filter((item) => item.status === 'sent').length;
+    const failedCount = results.length - sentCount;
+
+    if (sentCount > 0) {
+      setUploadMessage(
+        files.length === 1
+          ? `Файл «${results.find((item) => item.status === 'sent').name}» отправлен на обработку.`
+          : `Отправлено на обработку: ${sentCount} из ${results.length} файлов.`
+      );
+    }
+    if (failedCount > 0) {
+      setUploadError(
+        `Не отправлено файлов: ${failedCount}. Причина — у соответствующего файла в списке ниже.`
+      );
     }
   };
 
@@ -266,8 +316,8 @@ export default function App() {
       target: link.target,
       type: 'smoothstep',
       label: link.label,
-      style: { stroke: '#8989a0', strokeWidth: 1.5 },
-      labelStyle: { fill: '#a3a3b4', fontSize: 11 },
+      style: { stroke: '#94a3b8', strokeWidth: 1.5 },
+      labelStyle: { fill: '#475569', fontSize: 11 },
     }));
 
   return (
@@ -289,6 +339,8 @@ export default function App() {
               ref={fileInputRef}
               type="file"
               hidden
+              multiple
+              accept={ACCEPTED_UPLOAD_TYPES}
               onChange={handleUpload}
             />
             <button
@@ -296,13 +348,36 @@ export default function App() {
               className="upload-button"
               onClick={() => fileInputRef.current?.click()}
             >
-              Загрузить документ
+              Загрузить документы
             </button>
             {uploadMessage && (
               <div className="notice notice-success">{uploadMessage}</div>
             )}
             {uploadError && (
               <div className="notice notice-error">{uploadError}</div>
+            )}
+
+            {uploadQueue.length > 0 && (
+              <div className="upload-queue">
+                <span className="upload-queue-caption">Загруженные файлы</span>
+                {uploadQueue.map((item, index) => (
+                  <div
+                    className={`upload-queue-item upload-queue-item-${item.status}`}
+                    key={`${index}-${item.name}`}
+                  >
+                    <span className="upload-queue-name">{item.name}</span>
+                    <span className="upload-queue-status">
+                      {item.status === 'uploading' && 'Отправка…'}
+                      {item.status === 'sent' && 'Отправлен'}
+                      {item.status === 'rejected' && 'Формат не подходит'}
+                      {item.status === 'failed' && 'Ошибка'}
+                    </span>
+                    {item.message && (
+                      <span className="upload-queue-message">{item.message}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
 
@@ -453,7 +528,7 @@ export default function App() {
             maxZoom={2}
             onNodeClick={(_, node) => setSelectedId(node.id)}
           >
-            <Background color="#393943" gap={24} />
+            <Background color="#d8dbe0" gap={24} />
             <Controls />
             <MiniMap />
           </ReactFlow>
