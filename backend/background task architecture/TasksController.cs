@@ -8,17 +8,39 @@ namespace DocFlow.Api.Controllers;
 public class TasksController : ControllerBase
 {
     private readonly TaskQueue _queue;
+
+    private static readonly string[] AllowedExtensions =
+        { ".pdf", ".docx", ".jpeg", ".jpg", ".png" };
+
     public TasksController(TaskQueue queue) => _queue = queue;
 
-    // POST /api/tasks — загрузка, постановка в очередь
     [HttpPost]
-    public IActionResult Create(IFormFile file)
+    public async Task<IActionResult> Create(IFormFile? file)
     {
+        if (file is null || file.Length == 0)
+            return BadRequest(new { message = "Файл не передан или пустой." });
+
+        var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+        if (!AllowedExtensions.Contains(ext))
+            return BadRequest(new { message = "Формат не поддерживается. Допустимы: PDF, DOCX, JPEG, PNG." });
+
         var task = _queue.Create(file.FileName);
+
+        var uploadsDir = Path.Combine(AppContext.BaseDirectory, "uploads");
+        Directory.CreateDirectory(uploadsDir);
+
+        var storedPath = Path.Combine(uploadsDir, $"{task.Id}{ext}");
+        await using (var stream = System.IO.File.Create(storedPath))
+        {
+            await file.CopyToAsync(stream);
+        }
+
+        _queue.SetFilePath(task.Id, storedPath);
+        _queue.Enqueue(task.Id);
+
         return Accepted(new { task.Id, task.Status });
     }
 
-    // GET /api/tasks/{id} — актуальный статус
     [HttpGet("{id:guid}")]
     public IActionResult Get(Guid id)
     {
@@ -27,7 +49,13 @@ public class TasksController : ControllerBase
         return Ok(task);
     }
 
-    // GET /api/tasks — список (для отладки)
     [HttpGet]
     public IActionResult List() => Ok(_queue.All());
+
+    [HttpDelete("{id:guid}")]
+    public IActionResult Delete(Guid id)
+    {
+        var deleted = _queue.Delete(id);
+        return deleted ? NoContent() : NotFound();
+    }
 }

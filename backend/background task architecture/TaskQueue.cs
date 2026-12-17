@@ -4,31 +4,11 @@ using DocFlow.Api.Models;
 
 namespace DocFlow.Api.Services;
 
-/// <summary>
-/// In-memory очередь + хранилище статусов.
-/// Регистрируется синглтоном — живёт всё время работы приложения.
-/// </summary>
 public class TaskQueue
 {
     private readonly ConcurrentDictionary<Guid, DocumentTask> _tasks = new();
     private readonly ConcurrentDictionary<Guid, DocumentLink> _links = new();
     private readonly Channel<Guid> _channel = Channel.CreateUnbounded<Guid>();
-
-    /// <summary>
-    /// Эвристика определения типа по имени файла — ИМИТАЦИЯ классификации.
-    /// Замените на реальный анализ при появлении соответствующего этапа обработки.
-    /// </summary>
-    private static string InferType(string fileName)
-    {
-        string lower = fileName.ToLowerInvariant();
-        if (lower.Contains("договор")) return "Договор";
-        if (lower.Contains("акт")) return "Акт";
-        if (lower.Contains("счёт") || lower.Contains("счет")) return "Счёт";
-        if (lower.Contains("спецификац")) return "Спецификация";
-        if (lower.Contains("платеж") || lower.Contains("платёж")) return "Платёжное поручение";
-        if (lower.Contains("накладн")) return "Накладная";
-        return "Прочее";
-    }
 
     public DocumentTask Create(string fileName)
     {
@@ -36,14 +16,21 @@ public class TaskQueue
         {
             Id = Guid.NewGuid(),
             FileName = fileName,
-            DocumentType = InferType(fileName),
+            DocumentType = DocumentAnalyzer.DetermineType(fileName, string.Empty),
             Status = "Queued",
             CreatedAt = DateTime.UtcNow
         };
         _tasks[task.Id] = task;
-        _channel.Writer.TryWrite(task.Id);   // ставим в очередь
         return task;
     }
+
+    public void SetFilePath(Guid id, string filePath)
+    {
+        if (_tasks.TryGetValue(id, out var t))
+            t.FilePath = filePath;
+    }
+
+    public void Enqueue(Guid id) => _channel.Writer.TryWrite(id);
 
     public DocumentTask? Get(Guid id) =>
         _tasks.TryGetValue(id, out var t) ? t : null;
@@ -51,14 +38,29 @@ public class TaskQueue
     public IReadOnlyCollection<DocumentTask> All() =>
         _tasks.Values.OrderByDescending(t => t.CreatedAt).ToList();
 
-    // Чтение из канала — используется воркером
     public IAsyncEnumerable<Guid> ReadAllAsync(CancellationToken ct) =>
         _channel.Reader.ReadAllAsync(ct);
 
-    // --- Связи между документами (создаёт Worker, отдаёт GraphController) ---
-
-    public DocumentLink AddLink(Guid sourceId, Guid targetId, string kind)
+    /// <summary>
+    /// Добавляет связь, если такой пары (в любую сторону) ещё нет.
+    /// Возвращает созданную связь или null, если связь уже была.
+    /// </summary>
+    public DocumentLink? AddLink(Guid sourceId, Guid targetId, string kind)
     {
+        if (sourceId == targetId) return null;
+
+        var exists = _links.Values.Any(l =>
+            ((l.SourceTaskId == sourceId && l.TargetTaskId == targetId) ||
+             (l.SourceTaskId == targetId && l.TargetTaskId == sourceId)) &&
+            string.Equals(l.Kind, kind, StringComparison.OrdinalIgnoreCase));
+
+        // Для графа достаточно одного ребра между парой документов — если уже есть любая связь, не дублируем
+        var pairExists = _links.Values.Any(l =>
+            (l.SourceTaskId == sourceId && l.TargetTaskId == targetId) ||
+            (l.SourceTaskId == targetId && l.TargetTaskId == sourceId));
+
+        if (exists || pairExists) return null;
+
         var link = new DocumentLink
         {
             Id = Guid.NewGuid(),
@@ -74,12 +76,29 @@ public class TaskQueue
     public IReadOnlyCollection<DocumentLink> Links() =>
         _links.Values.ToList();
 
-    // Метод обновления статуса — вызывается воркером
     public void Update(Guid id, Action<DocumentTask> mutate)
     {
         if (_tasks.TryGetValue(id, out var t))
-        {
             mutate(t);
+    }
+
+    public bool Delete(Guid id)
+    {
+        if (!_tasks.TryRemove(id, out var task))
+            return false;
+
+        foreach (var link in _links.Values
+                     .Where(l => l.SourceTaskId == id || l.TargetTaskId == id)
+                     .ToList())
+        {
+            _links.TryRemove(link.Id, out _);
         }
+
+        if (!string.IsNullOrEmpty(task.FilePath) && System.IO.File.Exists(task.FilePath))
+        {
+            try { System.IO.File.Delete(task.FilePath); } catch { /* ignore */ }
+        }
+
+        return true;
     }
 }
