@@ -13,6 +13,9 @@ build/
 .DS_Store
 Thumbs.db
 
+# Electron-оболочка: локальные копии сборки фронтенда
+desktop/frontend/
+
 # .NET build artifacts
 bin/
 obj/

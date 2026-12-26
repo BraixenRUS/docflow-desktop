@@ -1,0 +1,7 @@
+{
+  "backendPath": [
+    "backend/background task architecture/bin/Release/net10.0-windows/DocFlow.Api.exe",
+    "backend/background task architecture/bin/Debug/net10.0-windows/DocFlow.Api.exe",
+    "backend/background task architecture/backend/bin/Release/net10.0-windows/DocFlow.Api.exe"
+  ]
+}

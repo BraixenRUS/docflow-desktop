@@ -1,0 +1,15 @@
+{
+  "name": "docflow-desktop",
+  "version": "0.1.0",
+  "description": "Десктопная оболочка DocFlow: Electron-приложение, которое раздаёт production-сборку фронтенда и запускает локальный бэкенд",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "build:frontend": "node build.js",
+    "smoke": "node smoke-test.js"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}
