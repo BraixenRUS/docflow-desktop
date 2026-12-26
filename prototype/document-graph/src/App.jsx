@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { fetchTasks, fetchLinks, uploadFile } from './api';
+import { fetchTasks, fetchLinks, uploadFile, deleteTask } from './api';
 import {
   ReactFlow,
   Background,
@@ -151,6 +151,9 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState('all');
   const [uploadError, setUploadError] = useState('');
   const [uploadMessage, setUploadMessage] = useState('');
+  // Сообщения удаления документа: успех или ошибка (404, сервер недоступен).
+  const [deleteError, setDeleteError] = useState('');
+  const [deleteMessage, setDeleteMessage] = useState('');
   // Очередь последней пачки загруженных файлов: имя + исход отправки.
   // Показываем названия, пока документы не появились в общем списке.
   const [uploadQueue, setUploadQueue] = useState([]);
@@ -256,6 +259,38 @@ export default function App() {
       setUploadError(
         `Не отправлено файлов: ${failedCount}. Причина — у соответствующего файла в списке ниже.`
       );
+    }
+  };
+
+  // Удаление выбранного документа (BUG-03 из отчёта о тестировании:
+  // DELETE /api/tasks/{id} на бэкенде работает, но кнопка в UI отсутствовала).
+  // После успеха убираем документ из списка и его связи, чтобы граф
+  // обновился сразу, не дожидаясь следующего опроса.
+  const handleDelete = async () => {
+    const doc = documents.find((item) => item.id === selectedId);
+    if (!doc) return;
+
+    const confirmed = window.confirm(
+      `Удалить документ «${doc.label}» и все его связи из графа?`
+    );
+    if (!confirmed) return;
+
+    setDeleteMessage('');
+    setDeleteError('');
+
+    try {
+      await deleteTask(doc.taskId);
+      // Локальная копия оригинала (object URL) больше не нужна.
+      originalsRef.current.delete(doc.id);
+      originalsRef.current.delete(doc.label);
+      setDocuments((prev) => prev.filter((item) => item.id !== doc.id));
+      setLinks((prev) => prev.filter(
+        (link) => link.source !== doc.id && link.target !== doc.id
+      ));
+      setSelectedId(null);
+      setDeleteMessage(`Документ «${doc.label}» удалён.`);
+    } catch (error) {
+      setDeleteError(error.message);
     }
   };
 
@@ -758,9 +793,25 @@ export default function App() {
                 )}
               </div>
 
-              <button className="secondary-button" onClick={() => setSelectedId(null)}>
-                Сбросить выбор
-              </button>
+              {deleteMessage && (
+                <div className="notice notice-success">{deleteMessage}</div>
+              )}
+              {deleteError && (
+                <div className="notice notice-error">{deleteError}</div>
+              )}
+
+              <div className="card-actions">
+                <button className="secondary-button" onClick={() => setSelectedId(null)}>
+                  Сбросить выбор
+                </button>
+                <button
+                  className="delete-button"
+                  type="button"
+                  onClick={handleDelete}
+                >
+                  Удалить документ
+                </button>
+              </div>
             </div>
           ) : (
             <div className="empty-state">

@@ -511,6 +511,25 @@ select:focus-visible {
   background: #f3f4f6;
 }
 
+/* Кнопка удаления в карточке документа: отделяем её от «Сбросить выбор»
+   и подсвечиваем красным, чтобы действие было заметно опасным. */
+.card-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.delete-button {
+  flex: 1;
+  border-color: #fecaca !important;
+  color: #b91c1c !important;
+  background: #fef2f2 !important;
+}
+
+.delete-button:hover {
+  border-color: #dc2626 !important;
+  background: #fee2e2 !important;
+}
+
 .empty-state {
   padding: 16px;
   border: 1px dashed #d1d5db;

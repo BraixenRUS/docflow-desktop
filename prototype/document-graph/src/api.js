@@ -72,6 +72,28 @@ export async function fetchLinks() {
   }));
 }
 
+// Удаление задачи: DELETE /api/tasks/{id}. Контракт с бэкендом:
+// 204 — удалено; 404 — задача уже удалена или не найдена; остальные коды
+// считаем ошибкой и показываем её пользователю.
+export async function deleteTask(taskId) {
+  let response;
+  try {
+    response = await fetch(`${TASKS_URL}/${taskId}`, { method: 'DELETE' });
+  } catch {
+    throw new Error('Сервер недоступен. Проверьте, что бэкенд запущен.');
+  }
+
+  if (response.status === 404) {
+    throw new Error('Документ уже удалён на сервере.');
+  }
+
+  if (!response.ok) {
+    throw new Error(`Не удалось удалить документ: ${response.status}`);
+  }
+
+  return true;
+}
+
 // Загрузка одного файла на сервер: POST /api/tasks (multipart, поле "file").
 // Контракт с бэкендом: 202 — файл принят в очередь; 400 — ошибка с причиной
 // в JSON-поле message (её и показываем пользователю).
